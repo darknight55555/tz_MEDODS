@@ -31,6 +31,8 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (*taskdomain.Ta
 		Title:       normalized.Title,
 		Description: normalized.Description,
 		Status:      normalized.Status,
+		ScheduledFor: normalized.ScheduledFor,
+		Recurrence:  normalized.Recurrence,
 	}
 	now := s.now()
 	model.CreatedAt = now
@@ -39,6 +41,15 @@ func (s *Service) Create(ctx context.Context, input CreateInput) (*taskdomain.Ta
 	created, err := s.repo.Create(ctx, model)
 	if err != nil {
 		return nil, err
+	}
+
+	if created.Recurrence != nil && created.Recurrence.Type != taskdomain.RecurrenceNone {
+		// Generate occurrences for default window: today..today+30d.
+		from := taskdomain.NormalizeDateUTC(now)
+		to := from.AddDate(0, 0, 30)
+		if err := s.generateOccurrences(ctx, created, from, to); err != nil {
+			return nil, err
+		}
 	}
 
 	return created, nil
@@ -67,12 +78,26 @@ func (s *Service) Update(ctx context.Context, id int64, input UpdateInput) (*tas
 		Title:       normalized.Title,
 		Description: normalized.Description,
 		Status:      normalized.Status,
+		ScheduledFor: normalized.ScheduledFor,
+		Recurrence:  normalized.Recurrence,
 		UpdatedAt:   s.now(),
 	}
 
 	updated, err := s.repo.Update(ctx, model)
 	if err != nil {
 		return nil, err
+	}
+
+	// If it's a template, regenerate future occurrences.
+	if updated.Recurrence != nil && updated.Recurrence.Type != taskdomain.RecurrenceNone {
+		from := taskdomain.NormalizeDateUTC(s.now())
+		if err := s.repo.DeleteOccurrencesFrom(ctx, updated.ID, from); err != nil {
+			return nil, err
+		}
+		to := from.AddDate(0, 0, 30)
+		if err := s.generateOccurrences(ctx, updated, from, to); err != nil {
+			return nil, err
+		}
 	}
 
 	return updated, nil
@@ -86,8 +111,24 @@ func (s *Service) Delete(ctx context.Context, id int64) error {
 	return s.repo.Delete(ctx, id)
 }
 
-func (s *Service) List(ctx context.Context) ([]taskdomain.Task, error) {
-	return s.repo.List(ctx)
+func (s *Service) List(ctx context.Context, filter ListFilter) ([]taskdomain.Task, error) {
+	// Ensure occurrences exist for the requested window.
+	templates, err := s.repo.ListTemplates(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	for i := range templates {
+		tpl := templates[i]
+		if tpl.Recurrence == nil || tpl.Recurrence.Type == taskdomain.RecurrenceNone {
+			continue
+		}
+		if err := s.generateOccurrences(ctx, &tpl, filter.From, filter.To); err != nil {
+			return nil, err
+		}
+	}
+
+	return s.repo.List(ctx, filter)
 }
 
 func validateCreateInput(input CreateInput) (CreateInput, error) {
@@ -106,6 +147,20 @@ func validateCreateInput(input CreateInput) (CreateInput, error) {
 		return CreateInput{}, fmt.Errorf("%w: invalid status", ErrInvalidInput)
 	}
 
+	if input.ScheduledFor != nil {
+		normalized := taskdomain.NormalizeDateUTC(*input.ScheduledFor)
+		input.ScheduledFor = &normalized
+	}
+
+	if input.Recurrence != nil {
+		if err := input.Recurrence.Validate(); err != nil {
+			return CreateInput{}, fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
+		}
+		if input.Recurrence.Type == taskdomain.RecurrenceNone {
+			input.Recurrence = nil
+		}
+	}
+
 	return input, nil
 }
 
@@ -121,5 +176,42 @@ func validateUpdateInput(input UpdateInput) (UpdateInput, error) {
 		return UpdateInput{}, fmt.Errorf("%w: invalid status", ErrInvalidInput)
 	}
 
+	if input.ScheduledFor != nil {
+		normalized := taskdomain.NormalizeDateUTC(*input.ScheduledFor)
+		input.ScheduledFor = &normalized
+	}
+
+	if input.Recurrence != nil {
+		if err := input.Recurrence.Validate(); err != nil {
+			return UpdateInput{}, fmt.Errorf("%w: %s", ErrInvalidInput, err.Error())
+		}
+		if input.Recurrence.Type == taskdomain.RecurrenceNone {
+			input.Recurrence = nil
+		}
+	}
+
 	return input, nil
+}
+
+func (s *Service) generateOccurrences(ctx context.Context, template *taskdomain.Task, from, to time.Time) error {
+	if template == nil || template.ID == 0 || template.Recurrence == nil {
+		return nil
+	}
+	dates := taskdomain.OccurrenceDates(*template.Recurrence, from, to)
+	for _, d := range dates {
+		tid := template.ID
+		occ := &taskdomain.Task{
+			TemplateID:  &tid,
+			Title:       template.Title,
+			Description: template.Description,
+			Status:      taskdomain.StatusNew,
+			ScheduledFor: &d,
+			CreatedAt:   s.now(),
+			UpdatedAt:   s.now(),
+		}
+		if err := s.repo.CreateOccurrence(ctx, occ); err != nil {
+			return err
+		}
+	}
+	return nil
 }

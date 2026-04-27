@@ -21,6 +21,22 @@
       "get": {
         "tags": ["Tasks"],
         "summary": "List tasks",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string", "format": "date", "example": "2026-04-27" },
+            "description": "Start date (YYYY-MM-DD). Default: today (UTC)."
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string", "format": "date", "example": "2026-05-27" },
+            "description": "End date (YYYY-MM-DD). Default: today+30d (UTC)."
+          }
+        ],
         "responses": {
           "200": {
             "description": "Task list",
@@ -169,7 +185,34 @@
             "type": "string",
             "enum": ["new", "in_progress", "done"],
             "example": "new"
+          },
+          "scheduled_for": {
+            "type": "string",
+            "format": "date",
+            "example": "2026-04-27"
+          },
+          "recurrence": { "$ref": "#/components/schemas/Recurrence" }
           }
+        }
+      },
+      "Recurrence": {
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["daily", "monthly_day", "dates", "month_parity"],
+            "example": "daily"
+          },
+          "every_n_days": { "type": "integer", "minimum": 1, "example": 2 },
+          "day_of_month": { "type": "integer", "minimum": 1, "maximum": 30, "example": 15 },
+          "dates": {
+            "type": "array",
+            "items": { "type": "string", "format": "date" },
+            "example": ["2026-05-01", "2026-05-09"]
+          },
+          "parity": { "type": "string", "enum": ["even", "odd"], "example": "even" },
+          "start_date": { "type": "string", "format": "date", "example": "2026-04-27" }
         }
       },
       "UpdateTaskRequest": {
@@ -188,6 +231,13 @@
             "type": "string",
             "enum": ["new", "in_progress", "done"],
             "example": "in_progress"
+          },
+          "scheduled_for": {
+            "type": "string",
+            "format": "date",
+            "example": "2026-04-27"
+          },
+          "recurrence": { "$ref": "#/components/schemas/Recurrence" }
           }
         }
       },
@@ -195,6 +245,7 @@
         "type": "object",
         "properties": {
           "id": { "type": "integer", "format": "int64", "example": 1 },
+          "template_id": { "type": "integer", "format": "int64", "nullable": true, "example": 123 },
           "title": { "type": "string", "example": "Prepare release" },
           "description": {
             "type": "string",
@@ -205,6 +256,13 @@
             "enum": ["new", "in_progress", "done"],
             "example": "new"
           },
+          "scheduled_for": {
+            "type": "string",
+            "format": "date",
+            "nullable": true,
+            "example": "2026-04-27"
+          },
+          "recurrence": { "$ref": "#/components/schemas/Recurrence" },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -224,5 +282,3 @@
         }
       }
     }
-  }
-}

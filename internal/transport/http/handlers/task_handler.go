@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/gorilla/mux"
 
@@ -27,10 +28,24 @@ func (h *TaskHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	scheduledFor, err := parseOptionalDate(req.ScheduledFor)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	recurrence, err := parseRecurrence(req.Recurrence)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
 	created, err := h.usecase.Create(r.Context(), taskusecase.CreateInput{
-		Title:       req.Title,
-		Description: req.Description,
-		Status:      req.Status,
+		Title:        req.Title,
+		Description:  req.Description,
+		Status:       req.Status,
+		ScheduledFor: scheduledFor,
+		Recurrence:   recurrence,
 	})
 	if err != nil {
 		writeUsecaseError(w, err)
@@ -69,10 +84,24 @@ func (h *TaskHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	scheduledFor, err := parseOptionalDate(req.ScheduledFor)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	recurrence, err := parseRecurrence(req.Recurrence)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
 	updated, err := h.usecase.Update(r.Context(), id, taskusecase.UpdateInput{
-		Title:       req.Title,
-		Description: req.Description,
-		Status:      req.Status,
+		Title:        req.Title,
+		Description:  req.Description,
+		Status:       req.Status,
+		ScheduledFor: scheduledFor,
+		Recurrence:   recurrence,
 	})
 	if err != nil {
 		writeUsecaseError(w, err)
@@ -98,7 +127,13 @@ func (h *TaskHandler) Delete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *TaskHandler) List(w http.ResponseWriter, r *http.Request) {
-	tasks, err := h.usecase.List(r.Context())
+	filter, err := parseListFilter(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err)
+		return
+	}
+
+	tasks, err := h.usecase.List(r.Context(), filter)
 	if err != nil {
 		writeUsecaseError(w, err)
 		return
@@ -139,6 +174,86 @@ func decodeJSON(r *http.Request, dst any) error {
 	}
 
 	return nil
+}
+
+func parseOptionalDate(raw *string) (*time.Time, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	d, err := taskdomain.ParseDate(*raw)
+	if err != nil {
+		return nil, err
+	}
+	return &d, nil
+}
+
+func parseRecurrence(dto *recurrenceDTO) (*taskdomain.Recurrence, error) {
+	if dto == nil {
+		return nil, nil
+	}
+
+	r := &taskdomain.Recurrence{
+		Type:       dto.Type,
+		EveryNDays: dto.EveryNDays,
+		DayOfMonth: dto.DayOfMonth,
+		Parity:     dto.Parity,
+	}
+	if dto.StartDate != nil {
+		d, err := taskdomain.ParseDate(*dto.StartDate)
+		if err != nil {
+			return nil, err
+		}
+		r.StartDate = d
+	}
+	if len(dto.Dates) > 0 {
+		r.Dates = make([]time.Time, 0, len(dto.Dates))
+		for _, s := range dto.Dates {
+			d, err := taskdomain.ParseDate(s)
+			if err != nil {
+				return nil, err
+			}
+			r.Dates = append(r.Dates, d)
+		}
+	}
+	if err := r.Validate(); err != nil {
+		return nil, err
+	}
+	if r.Type == taskdomain.RecurrenceNone {
+		return nil, nil
+	}
+	return r, nil
+}
+
+func parseListFilter(r *http.Request) (taskusecase.ListFilter, error) {
+	now := time.Now().UTC()
+	defaultFrom := taskdomain.NormalizeDateUTC(now)
+	defaultTo := defaultFrom.AddDate(0, 0, 30)
+
+	rawFrom := r.URL.Query().Get("from")
+	rawTo := r.URL.Query().Get("to")
+
+	from := defaultFrom
+	to := defaultTo
+
+	if rawFrom != "" {
+		parsed, err := taskdomain.ParseDate(rawFrom)
+		if err != nil {
+			return taskusecase.ListFilter{}, err
+		}
+		from = parsed
+	}
+	if rawTo != "" {
+		parsed, err := taskdomain.ParseDate(rawTo)
+		if err != nil {
+			return taskusecase.ListFilter{}, err
+		}
+		to = parsed
+	}
+	if to.Before(from) {
+		return taskusecase.ListFilter{}, errors.New("invalid range: to must be >= from")
+	}
+
+	return taskusecase.ListFilter{From: from, To: to}, nil
 }
 
 func writeUsecaseError(w http.ResponseWriter, err error) {
